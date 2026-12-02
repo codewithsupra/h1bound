@@ -156,7 +156,7 @@ export function buildTools(store: Store) {
           return {
             found: rows.length > 0,
             registers: rows.map((r) => ({ country: MARKET_NAME[r.country], registeredName: r.name, city: r.city, evidence: licenceLine(r) })),
-            note: rows.length ? "Being on a register means they can sponsor, not that every role will. Check the posting too." : "Not found under that name. The legal name may differ (e.g. a 'Ltd' or 'B.V.' entity); ask for it, or check gov.uk / ind.nl directly.",
+            note: rows.length ? "Being on a register means they hold a licence, not that any given role is sponsored. Check the posting too." : "Not found under that name. The legal name may differ (e.g. a 'Ltd' or 'B.V.' entity); ask for it, or check gov.uk / ind.nl directly.",
           };
         }
         const key = normalizeEmployer(company);
