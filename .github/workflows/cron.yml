@@ -64,7 +64,23 @@ jobs:
               *) echo "::error::unknown schedule '$SCHEDULE'"; exit 1 ;;
             esac
           fi
-          echo "POST $route"
-          status=$(curl -sS -o response.json -w "%{http_code}" -m 290 -X POST -H "Authorization: Bearer $CRON_SECRET" "$APP_URL$route")
-          echo "HTTP $status"; head -c 600 response.json; echo
-          [ "$status" -ge 200 ] && [ "$status" -lt 300 ]
+          # The free host sleeps after 15 idle minutes. While it wakes, Render's edge answers 429/502/503/520
+          # in under a second without ever reaching the app, so wake it with cheap GETs first.
+          for i in $(seq 1 20); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" -m 60 "$APP_URL/robots.txt" || echo 000)
+            echo "wake $i: HTTP $code"
+            [ "$code" = "200" ] && break
+            sleep 10
+          done
+          # Retry the POST only when the edge rejected it quickly (the app never ran, so nothing was sent twice).
+          for attempt in 1 2 3 4; do
+            echo "POST $route (attempt $attempt)"
+            start=$(date +%s)
+            status=$(curl -sS -o response.json -w "%{http_code}" -m 290 -X POST -H "Authorization: Bearer $CRON_SECRET" "$APP_URL$route" || echo 000)
+            took=$(( $(date +%s) - start ))
+            echo "HTTP $status in ${took}s"; head -c 600 response.json 2>/dev/null; echo
+            if [ "$status" -ge 200 ] && [ "$status" -lt 300 ]; then exit 0; fi
+            case "$status" in 429|502|503|520|000) [ "$took" -lt 10 ] || exit 1 ;; *) exit 1 ;; esac
+            sleep 30
+          done
+          exit 1
