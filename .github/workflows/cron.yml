@@ -65,11 +65,12 @@ jobs:
             esac
           fi
           # The free host sleeps after 15 idle minutes. While it wakes, Render's edge answers 429/502/503/520
-          # in under a second without ever reaching the app, so wake it with cheap GETs first.
-          for i in $(seq 1 20); do
-            code=$(curl -s -o /dev/null -w "%{http_code}" -m 60 "$APP_URL/robots.txt" || echo 000)
-            echo "wake $i: HTTP $code"
-            [ "$code" = "200" ] && break
+          # in under a second without ever reaching the app, so wake it with cheap GETs first. Render also
+          # serves a "waking up" HTML page with HTTP 200, so only the app's real robots.txt text counts.
+          for i in $(seq 1 24); do
+            code=$(curl -s -o wake.txt -w "%{http_code}" -m 60 "$APP_URL/robots.txt" || echo 000)
+            if [ "$code" = "200" ] && grep -qi "^User-Agent:" wake.txt; then echo "wake $i: app is up"; break; fi
+            echo "wake $i: HTTP $code, not up yet"
             sleep 10
           done
           # Retry the POST only when the edge rejected it quickly (the app never ran, so nothing was sent twice).
