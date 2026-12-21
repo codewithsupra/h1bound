@@ -36,7 +36,7 @@ concurrency:
 jobs:
   call:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
       - name: Call the route
         env:
@@ -64,17 +64,19 @@ jobs:
               *) echo "::error::unknown schedule '$SCHEDULE'"; exit 1 ;;
             esac
           fi
-          # The free host sleeps after 15 idle minutes. While it wakes, Render's edge answers 429/502/503/520
-          # in under a second without ever reaching the app, so wake it with cheap GETs first. Render also
-          # serves a "waking up" HTML page with HTTP 200, so only the app's real robots.txt text counts.
-          for i in $(seq 1 24); do
-            code=$(curl -s -o wake.txt -w "%{http_code}" -m 60 "$APP_URL/robots.txt" || echo 000)
-            if [ "$code" = "200" ] && grep -qi "^User-Agent:" wake.txt; then echo "wake $i: app is up"; break; fi
+          # The free host sleeps after 15 idle minutes. A POST that lands while it sleeps either waits for the
+          # boot or gets an instant 429/502 from Render's edge, and robots.txt can be answered while the app is
+          # still asleep. So wake it with a GET to a cron route: only the running app answers that, with 405.
+          awake=no
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" -m 60 "$APP_URL/api/cron/ops-check?wake=$(date +%s)" || echo 000)
+            if [ "$code" = "405" ]; then echo "wake $i: app is up"; awake=yes; break; fi
             echo "wake $i: HTTP $code, not up yet"
             sleep 10
           done
+          [ "$awake" = yes ] || echo "app never answered the wake check; trying the POST anyway"
           # Retry the POST only when the edge rejected it quickly (the app never ran, so nothing was sent twice).
-          for attempt in 1 2 3 4; do
+          for attempt in 1 2 3 4 5; do
             echo "POST $route (attempt $attempt)"
             start=$(date +%s)
             status=$(curl -sS -o response.json -w "%{http_code}" -m 290 -X POST -H "Authorization: Bearer $CRON_SECRET" "$APP_URL$route" || echo 000)
@@ -82,6 +84,6 @@ jobs:
             echo "HTTP $status in ${took}s"; head -c 600 response.json 2>/dev/null; echo
             if [ "$status" -ge 200 ] && [ "$status" -lt 300 ]; then exit 0; fi
             case "$status" in 429|502|503|520|000) [ "$took" -lt 10 ] || exit 1 ;; *) exit 1 ;; esac
-            sleep 30
+            sleep 45
           done
           exit 1
