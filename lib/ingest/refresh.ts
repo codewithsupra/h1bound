@@ -1,4 +1,4 @@
-import { fetchBoard, keepJob, MARKET_COUNTRIES, type AtsKind, type NormalizedJob } from "./ats";
+import { streamBoard, keepJob, MARKET_COUNTRIES, type AtsKind, type NormalizedJob } from "./ats";
 import { fetchHimalayas, fetchRemoteOk } from "./feeds";
 import { licenceKey } from "./registers";
 import { pickBoardEntry, type LinkMatch } from "./boards";
@@ -142,7 +142,31 @@ async function upsertJobs(db: Db, rows: ReturnType<typeof toRow>[]) {
   }
 }
 
-export async function refreshAll(db: Db, opts: { concurrency?: number; shard?: number; of?: number; log?: (s: string) => void; onFailure?: (board: string, error: string) => void } = {}) {
+/**
+ * Saves one board as it downloads, a batch at a time, so a huge board never sits in memory whole.
+ * Returns how many jobs were kept, or null when the board doesn't exist. Safe to retry: rows are upserts.
+ */
+async function saveBoard(db: Db, b: Board, idx: LicenceIndex, runStart: string, stream = streamBoard): Promise<number | null> {
+  const postings = await stream(b.kind, b.slug, b.label);
+  if (!postings) return null;
+  let saved = 0;
+  let batch: ReturnType<typeof toRow>[] = [];
+  const flush = async () => {
+    await upsertJobs(db, batch);
+    saved += batch.length;
+    batch = [];
+  };
+  for await (const j of postings) {
+    if (!keepJob(j)) continue;
+    const link = licenceLinkFor(j, b.names, idx, j.country ? b.licences.get(j.country) : null);
+    batch.push(toRow(j, { companyId: b.companyId, licenceId: link?.id ?? null, licenceMatch: link?.match ?? null }, runStart));
+    if (batch.length === CHUNK) await flush();
+  }
+  if (batch.length) await flush();
+  return saved;
+}
+
+export async function refreshAll(db: Db, opts: { concurrency?: number; shard?: number; of?: number; log?: (s: string) => void; onFailure?: (board: string, error: string) => void; stream?: typeof streamBoard } = {}) {
   const log = opts.log ?? (() => {});
   const boards = (await loadBoards(db)).filter((b) => inShard(b.id, opts.shard ?? 0, opts.of ?? 1));
   const idx = await loadLicenceIndex(db, boards.flatMap((b) => b.names));
@@ -153,20 +177,15 @@ export async function refreshAll(db: Db, opts: { concurrency?: number; shard?: n
     for (let b = queue.shift(); b; b = queue.shift()) {
       const runStart = new Date().toISOString();
       try {
-        const list = await withRetry(() => fetchBoard(b.kind, b.slug, b.label));
-        if (!list) continue;
-        const rows = list.filter(keepJob).map((j) => {
-          const link = licenceLinkFor(j, b.names, idx, j.country ? b.licences.get(j.country) : null);
-          return toRow(j, { companyId: b.companyId, licenceId: link?.id ?? null, licenceMatch: link?.match ?? null }, runStart);
-        });
-        await upsertJobs(db, rows);
+        const saved = await withRetry(() => saveBoard(db, b, idx, runStart, opts.stream));
+        if (saved === null) continue;
         // Only reached when every batch landed, so a failed board never loses its live jobs.
         await withRetry(async () => {
           const { error: e } = await db.from("jobs").update({ active: false }).eq("source", b.kind).like("source_id", boardPattern(b.slug)).lt("last_seen", runStart);
           if (e) throw new Error(e.message);
         });
-        jobs += rows.length;
-        log(`${b.label}: ${rows.length} jobs`);
+        jobs += saved;
+        log(`${b.label}: ${saved} jobs`);
       } catch (e) {
         failed++;
         opts.onFailure?.(`${b.kind}/${b.slug}`, (e as Error).message);

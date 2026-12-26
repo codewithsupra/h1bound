@@ -6,6 +6,15 @@ How to read the **Detected by** line: *monitoring* means the system told us; *ma
 
 ---
 
+## 2026-12-26: Server ran out of memory during the daily job import
+
+- **Impact:** Render killed and restarted the app at 16:16 UTC (back in about 15 seconds). Shard 1 of 4 stopped partway, so some of its 141 boards were not refreshed until it was rerun. No postings were lost: a board's old postings are only retired after all its new ones are saved.
+- **Detected by:** monitoring: Render's out-of-memory alert and the failed GitHub workflow run (HTTP 502 after 82s).
+- **Root cause (probable; the log doesn't name the board):** each board's whole response was held in memory, up to four at once. Anduril's board (in shard 1) is one 48 MB response with 2,648 postings. In a local run of shard 1 with database writes faked, the old code peaked at 675 MB; the free host allows 512 MB.
+- **Fix:** boards are read as a stream and saved 100 postings at a time (`lib/ingest/json-stream.ts`, `streamBoard`). The same local run peaks at 277 MB and produces identical rows. Lowering concurrency was tried first and did not help, because one board alone is too big.
+- **Prevention:** tests check that a big board is saved in batches while still downloading, and that a response cut short never retires live postings.
+- **Status:** fixed in code and tests.
+
 ## 2026-11-25: Vercel paused the whole account for exceeding the free plan
 
 - **Impact:** every project on the Vercel account (Sponsorbound, the portfolio and four others) returned 402 DEPLOYMENT_DISABLED, and stays paused until the monthly reset (about 30 days). Scheduled jobs failed hourly and emailed the owner. Real users affected: none signed up yet, but every resume link was down.

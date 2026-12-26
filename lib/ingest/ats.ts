@@ -3,6 +3,7 @@
  * turns a raw posting into one `NormalizedJob`; fetchers are thin and injectable for tests.
  */
 
+import { jsonArrayItems } from "./json-stream";
 import { isUsLocation, jdSponsorship, type JdSponsorship } from "../jd-signals";
 import { countriesIn, remoteScope, type RemoteScope } from "../geo";
 import { seniority, type Seniority } from "../titles";
@@ -131,6 +132,22 @@ export const BOARD_URL: Record<AtsKind, (board: string) => string> = {
 };
 
 type Fetch = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+type StreamFetch = (url: string) => Promise<{ ok: boolean; status: number; body: unknown }>;
+
+/** The property holding the postings; null when the response is the list itself. */
+const LIST_KEY: Record<AtsKind, string | null> = { greenhouse: "jobs", lever: null, ashby: "jobs", recruitee: "offers" };
+
+/** One raw posting → NormalizedJob, or null when the board marks it as not published. */
+function normalize(kind: AtsKind, board: string, company: string, raw: unknown): NormalizedJob | null {
+  if (kind === "greenhouse") return fromGreenhouse(board, company, raw as GhJob);
+  if (kind === "lever") return fromLever(board, company, raw as LeverJob);
+  if (kind === "recruitee") {
+    const j = raw as RecruiteeOffer;
+    return !j.status || j.status === "published" ? fromRecruitee(board, company, j) : null;
+  }
+  const j = raw as AshbyJob;
+  return j.isListed !== false ? fromAshby(board, company, j) : null;
+}
 
 /** Fetches and normalizes one board. Returns null when the board doesn't exist (404). */
 export async function fetchBoard(kind: AtsKind, board: string, company: string, f: Fetch = fetch): Promise<NormalizedJob[] | null> {
@@ -138,10 +155,26 @@ export async function fetchBoard(kind: AtsKind, board: string, company: string, 
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`${kind}:${board} HTTP ${res.status}`);
   const body = (await res.json()) as unknown;
-  if (kind === "greenhouse") return ((body as { jobs?: GhJob[] }).jobs ?? []).map((j) => fromGreenhouse(board, company, j));
-  if (kind === "lever") return (Array.isArray(body) ? (body as LeverJob[]) : []).map((j) => fromLever(board, company, j));
-  if (kind === "recruitee") return ((body as { offers?: RecruiteeOffer[] }).offers ?? []).filter((j) => !j.status || j.status === "published").map((j) => fromRecruitee(board, company, j));
-  return ((body as { jobs?: AshbyJob[] }).jobs ?? []).filter((j) => j.isListed !== false).map((j) => fromAshby(board, company, j));
+  const key = LIST_KEY[kind];
+  const list = key ? (body as Record<string, unknown>)[key] : body;
+  return (Array.isArray(list) ? list : []).map((j) => normalize(kind, board, company, j)).filter((j) => j !== null);
+}
+
+/**
+ * Same as fetchBoard, but hands over one posting at a time as the response arrives, so memory stays flat
+ * however big the board is (Anduril's is 48 MB). Returns null on 404; throws midway if the response is cut short.
+ */
+export async function streamBoard(kind: AtsKind, board: string, company: string, f: StreamFetch = (u) => fetch(u, { cache: "no-store" })): Promise<AsyncGenerator<NormalizedJob> | null> {
+  const res = await f(BOARD_URL[kind](board));
+  if (res.status === 404) return null;
+  if (!res.ok || !res.body) throw new Error(`${kind}:${board} HTTP ${res.status}`);
+  const body = res.body as AsyncIterable<Uint8Array>;
+  return (async function* () {
+    for await (const raw of jsonArrayItems(body, LIST_KEY[kind])) {
+      const j = normalize(kind, board, company, raw);
+      if (j) yield j;
+    }
+  })();
 }
 
 /** Candidate board slugs to probe for a company name: "Scale AI" → ["scaleai", "scale-ai", "scale"]. */
