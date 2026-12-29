@@ -6,6 +6,16 @@ How to read the **Detected by** line: *monitoring* means the system told us; *ma
 
 ---
 
+## 2026-12-28: Server ran out of memory again, with no job running
+
+- **Impact:** Render killed and restarted the app at 01:27 UTC (back in about 5 seconds). No scheduled job was running and no data was lost.
+- **Detected by:** Render's event history, found while checking links the next day. No job failed, so GitHub sent nothing.
+- **Root cause:** memory climbed for hours and then sat at 430-470 MB of the 512 MB allowed. Something requests pages around the clock (about 11 MB of traffic an hour), and each new sponsor page is rendered and kept in Next's in-memory page cache, on top of Node's default memory settings, which let short-lived garbage pile up. A local crawl of 7,400 distinct pages reproduced it: 300-400 MB, against 160-185 MB with the settings below. What sent the last request that tipped it over is not recorded; the host keeps no request log.
+- **Fix:** `cacheMaxMemorySize: 0` in `next.config.ts` (pages are still cached on disk, and repeat visits are still cache hits in about 5 ms) and Node memory flags in the `start` script. The weekly UK register import, the largest job, was checked under the same limits.
+- **Prevention:** not done: an alert when memory stays above 400 MB.
+- **Also learned:** testing memory by crawling a local build against the production database made its reads time out for a few minutes. Use a local stand-in for the database instead.
+- **Status:** fixed in code; confirm in the memory graph after a day of normal traffic.
+
 ## 2026-12-26: Server ran out of memory during the daily job import
 
 - **Impact:** Render killed and restarted the app at 16:16 UTC (back in about 15 seconds). Shard 1 of 4 stopped partway, so some of its 141 boards were not refreshed until it was rerun. No postings were lost: a board's old postings are only retired after all its new ones are saved.

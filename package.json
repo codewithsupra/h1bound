@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start",
+    "start": "NODE_OPTIONS='--max-old-space-size=256 --max-semi-space-size=8' next start",
     "lint": "eslint",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
